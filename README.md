@@ -10,7 +10,7 @@
 
 ```js
 // ==UserScript==
-// @resource     fontDecryptLib  https://cdn.jsdmirror.com/gh/piaopiaosir/pp-font-decrypt@v1.0.3/font-decrypt.js
+// @resource     fontDecryptLib  https://cdn.jsdmirror.com/gh/piaopiaosir/pp-font-decrypt@v1.1.0/font-decrypt.js
 // @grant        GM_getResourceText
 // ==/UserScript==
 
@@ -27,7 +27,7 @@
 也可以用 `@require`（脚本管理器会在脚本前自动执行，但它拉失败时**没有任何信号**，`window.FontDecrypt` 会一直是 `undefined`，务必自己检测）：
 
 ```js
-// @require      https://cdn.jsdmirror.com/gh/piaopiaosir/pp-font-decrypt@v1.0.3/font-decrypt.js
+// @require      https://cdn.jsdmirror.com/gh/piaopiaosir/pp-font-decrypt@v1.1.0/font-decrypt.js
 ```
 
 引入后全局可用 `window.FontDecrypt`：
@@ -72,7 +72,7 @@ const html = plain.outerHTML;
 | 方法 | 说明 |
 |---|---|
 | `FD.cxDetect(doc)` | 文档里有没有 `.font-cxsecret` |
-| `FD.cxDecode(doc)` | 同步解密整个文档（**会改 DOM**）；v1.0.3 起返回 `{ ok, mapped, total, leftover, reason }` |
+| `FD.cxDecode(doc)` | 同步解密整个文档（**会改 DOM**）；v1.0.3 起返回 `{ ok, mapped, total, leftover, reason }`，v1.1.0 起额外返回 `{ textNodes, attrs }`（实际改动的文本节点数 / 属性数） |
 | `FD.cxStats(doc)` | 学习通：最近一次解密的诊断（失败原因 `no-style` / `no-base64` / `font-parse` / `glyph-error` / `table-miss`、命中数、字体字节数） |
 | `FD.yktDetect(doc)` | 文档里有没有 `.xuetangx-com-encrypted-font` |
 | `FD.yktPrepare(doc)` | 异步预热雨课堂字体表，返回 `Promise<boolean>` |
@@ -92,6 +92,21 @@ const html = plain.outerHTML;
 | 字形指纹 | `md5(Typr.glyphToPath)` 取后 8 位 | `FNV-1a(glyf 原始点坐标)` 取 8 位 |
 | 查表方式 | 单级精确匹配 | **两级**：精确坐标 → 几何兜底 |
 | 表规模 | 20906 条 | 20975 条 + 881 条兜底 |
+
+## v1.1.0 变更（学习通解密方式）
+
+老版本是「取出 `.font-cxsecret` 的 `innerHTML`，对每个码点 `new RegExp` 做整段字符串替换」。两个硬伤：
+
+1. **会破坏 DOM 结构**：密文汉字若出现在标签名或属性值里，会被一起替换；`<img>`、嵌套 `<span>` 有概率被改坏。
+2. **属性里的密文解不掉**：判断题靠 `aria-label="正确选择"` 定位、连线题靠 `data="A"` 定位，这些属性一直是密文，只能靠文本兜底。
+
+v1.1.0 改为：
+
+- `TreeWalker` 遍历子树，只改文本节点的 `nodeValue`，结构一个字节都不动；
+- 单独遍历属性值，跳过 `class / id / style / src / srcset / href / action` 这些结构性属性；
+- 建表时的码点收集也把属性值算进去（否则属性里的密文根本不在表里）；
+- charCode 表转 `Map` 只做一次，去掉逐码点编译正则的开销；
+- `cloneDecrypted(el, 'cx')` 现在会保留标签结构（老版本用 `textContent` 赋值，会把 `<img>` 一起丢掉）。
 
 ## 体积
 

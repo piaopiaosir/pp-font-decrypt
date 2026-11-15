@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         font-decrypt
 // @namespace    https://github.com/piaopiaosir/pp-font-decrypt
-// @version      1.0.3
+// @version      1.1.0
 // @description  雨课堂 + 学习通 字体混淆解密库（供 @require 引用）
 // @author       piaopiaosir
 // @license      MIT
@@ -13,6 +13,13 @@
 
   var LOG = '[字体解密]';
 
+  /**
+   * 解密时跳过的属性：结构性属性，长度大且不可能携带密文汉字。
+   * 其余属性（aria-label / alt / title / data-* / value …）都要解 ——
+   * 学习通判断题的 aria-label="正确选择"、连线题的 data="A" 就藏在属性里，
+   * 老版本只改 innerHTML，这些属性一直是密文，匹配判断全靠文本兜底。
+   */
+  var CX_ATTR_SKIP = { class: 1, id: 1, style: 1, src: 1, srcset: 1, href: 1, action: 1 };
 
   // ============================================================
   // 表数据（生成物，勿手改）
@@ -235,7 +242,7 @@
   var Font_1 = Font;
   //#endregion
 
-  //#region 学习通 · 解密（v1.0.3：容错 + 自检）
+  //#region 学习通 · 解密（v1.0.3：容错 + 自检；v1.1.0：TreeWalker + 属性解密）
   let _ppFontTableCache = null;
   function _ppGetFontTable() {
     if (_ppFontTableCache) return _ppFontTableCache;
@@ -338,15 +345,33 @@
     const charMap = {};
     const pendingPoints = [];
     const seenPoints = new Set();
-    for (let i = 0; i < encryptedEls.length; i++) {
-      const html = encryptedEls[i].innerHTML;
-      for (let j = 0; j < html.length; j++) {
-        const cp = html.charCodeAt(j);
+    // 只扫「实际出现过」的密文码点（老版本扫全区间 20902 个码点，慢一个数量级）。
+    // 但必须连属性值一起扫：以前只扫 innerHTML，aria-label / data / alt 里的
+    // 密文根本进不了表，解密时自然一个都换不掉。
+    const collect = (text) => {
+      if (!text) return;
+      for (let j = 0; j < text.length; j++) {
+        const cp = text.charCodeAt(j);
         if (cp >= 19968 && cp <= 40870 && !seenPoints.has(cp)) {
           seenPoints.add(cp);
           pendingPoints.push(cp);
         }
       }
+    };
+    const collectAttrs = (node) => {
+      const attrs = node && node.attributes;
+      if (!attrs) return;
+      for (let j = 0; j < attrs.length; j++) {
+        if (CX_ATTR_SKIP[attrs[j].name]) continue;
+        collect(attrs[j].value);
+      }
+    };
+    for (let i = 0; i < encryptedEls.length; i++) {
+      const el = encryptedEls[i];
+      collect(el.innerHTML);
+      collectAttrs(el);
+      const children = el.querySelectorAll("*");
+      for (let j = 0; j < children.length; j++) collectAttrs(children[j]);
     }
     const total = pendingPoints.length;
     pendingPoints.sort((a, b) => a - b);
@@ -405,15 +430,17 @@
     if (!encryptedEls.length) {
       return { ok: false, mapped: 0, total: 0, leftover: 0, reason: "no-target" };
     }
+    // 老做法是「逐字符 new RegExp 替换 innerHTML」，两个硬伤：
+    //   1. 密文汉字若出现在标签名/属性里会被一起换掉，结构直接坏掉（<img>、嵌套 span）；
+    //   2. 每换一个码点就把整段 HTML 重扫一遍，O(字符数 × 码点数)，一题上千字就很慢。
+    // 改成 TreeWalker 只改文本节点的 nodeValue，再单独遍历属性，结构一个字节都不动。
+    const map = toCharMap(charMap);
+    let textNodes = 0;
+    let attrCount = 0;
     for (let i = 0; i < encryptedEls.length; i++) {
       const el = encryptedEls[i];
-      let text = el.innerHTML;
-      for (const cp in charMap) {
-        const decoded = String.fromCharCode(charMap[cp]);
-        const re = new RegExp(String.fromCharCode(+cp), "g");
-        text = text.replace(re, decoded);
-      }
-      el.innerHTML = text;
+      textNodes += applyCxMapToText(el, map);
+      attrCount += applyCxMapToAttributes(el, map);
       el.classList.remove("font-cxsecret");
     }
     doc.__ppCipherCharMap = charMap;
@@ -424,6 +451,8 @@
       mapped: diag.mapped || 0,
       total: diag.total || 0,
       leftover: leftover,
+      textNodes: textNodes,
+      attrs: attrCount,
       reason: diag.ok === true ? (leftover === 0 ? null : "leftover") : diag.reason || "unknown",
     };
   }
@@ -799,8 +828,93 @@ function readyMap() {
   // 统一解密：在子树上替换文本，不动原 DOM
   // ============================================================
 
-  /** 学习通：把 root 下（含自身）所有 .font-cxsecret 的文本按表替换 */
+  // ============================================================
+  // 学习通（cx）解密：只改文本节点与属性值，不动 DOM 结构
+  // ============================================================
+
+  /**
+   * charCode → charCode 的普通对象表，转成「字符 → 字符」的 Map。
+   * 只转一次：老实现是每个码点 new RegExp + 整段字符串 replace，
+   * 一题上千字 × 上百个码点，开销全浪费在编译正则上。
+   */
+  function toCharMap(charMap) {
+    var map = new Map();
+    if (!charMap) return map;
+    for (var key in charMap) {
+      var decoded = charMap[key];
+      if (!decoded) continue;
+      map.set(String.fromCharCode(+key), String.fromCharCode(decoded));
+    }
+    return map;
+  }
+
+  /** 按 Map 解码字符串；表里没有的字符原样保留 */
+  function mapCharsByCode(text, map) {
+    if (!text || !map.size) return text;
+    var next = '';
+    for (var i = 0; i < text.length; i++) {
+      var ch = text.charAt(i);
+      var r = map.get(ch);
+      next += r === undefined ? ch : r;
+    }
+    return next;
+  }
+
+  /**
+   * 只改文本节点：TreeWalker 走元素子树，逐个改 nodeValue。
+   * 不碰 innerHTML，所以标签名/属性里的字符不会被误替换，
+   * <img>、嵌套 span 这些结构也不会被压平。
+   * @returns {number} 实际改动的文本节点数
+   */
+  function applyCxMapToText(el, map) {
+    var ownerDoc = el.ownerDocument || doc();
+    if (!ownerDoc || typeof ownerDoc.createTreeWalker !== 'function') return 0;
+    var walker = ownerDoc.createTreeWalker(el, 4 /* NodeFilter.SHOW_TEXT */, null);
+    var nodes = [];
+    while (walker.nextNode()) nodes.push(walker.currentNode);
+    var changed = 0;
+    for (var i = 0; i < nodes.length; i++) {
+      var node = nodes[i];
+      var next = mapCharsByCode(node.nodeValue, map);
+      if (next !== node.nodeValue) {
+        node.nodeValue = next;
+        changed++;
+      }
+    }
+    return changed;
+  }
+
+  /**
+   * 属性值解密：aria-label / alt / title / data-* 里同样可能是密文
+   * （判断题靠 aria-label="正确选择" 定位、连线题靠 data="A" 定位）。
+   * class / id / style / src 等结构性属性跳过。
+   * @returns {number} 实际改动的属性数
+   */
+  function applyCxMapToAttributes(el, map) {
+    if (!map.size) return 0;
+    var nodes = [el];
+    var children = el.querySelectorAll('*');
+    for (var i = 0; i < children.length; i++) nodes.push(children[i]);
+    var changed = 0;
+    for (var n = 0; n < nodes.length; n++) {
+      var attrs = nodes[n].attributes;
+      if (!attrs) continue;
+      for (var j = 0; j < attrs.length; j++) {
+        var attr = attrs[j];
+        if (CX_ATTR_SKIP[attr.name]) continue;
+        var next = mapCharsByCode(attr.value, map);
+        if (next !== attr.value) {
+          attr.value = next;
+          changed++;
+        }
+      }
+    }
+    return changed;
+  }
+
+  /** 学习通：把 root 下（含自身）所有 .font-cxsecret 解密（文本节点 + 属性） */
   function applyCxMap(rootEl, charMap) {
+    var map = charMap instanceof Map ? charMap : toCharMap(charMap);
     var targets = [];
     if (rootEl.classList && rootEl.classList.contains('font-cxsecret')) targets.push(rootEl);
     rootEl.querySelectorAll('.font-cxsecret').forEach(function (el) {
@@ -808,17 +922,8 @@ function readyMap() {
     });
     var changed = 0;
     targets.forEach(function (el) {
-      var text = el.textContent;
-      var next = '';
-      for (var i = 0; i < text.length; i++) {
-        var cp = text.charCodeAt(i);
-        var mapped = charMap[cp];
-        next += mapped ? String.fromCharCode(mapped) : text[i];
-      }
-      if (next !== text) {
-        changed++;
-        el.textContent = next;
-      }
+      changed += applyCxMapToText(el, map);
+      changed += applyCxMapToAttributes(el, map);
       el.classList.remove('font-cxsecret');
     });
     return changed;
@@ -866,7 +971,7 @@ function readyMap() {
   // 对外 API
   // ============================================================
   var API = {
-    version: '1.0.3',
+    version: '1.1.0',
     tables: {
       cx: 'cx-resource-v2',
       ykt: 'shs-sc-2.004',
@@ -975,6 +1080,13 @@ function readyMap() {
       buildCxCharMap: function (d) {
         currentDoc = d || doc();
         return buildCxCharMap(currentDoc);
+      },
+      /** 直接对一棵子树跑解密（不依赖 buildCxCharMap），用于自检 */
+      applyCxMap: function (el, charMap) {
+        return applyCxMap(el, charMap);
+      },
+      toCharMap: function (charMap) {
+        return toCharMap(charMap);
       },
       readTables: function (dv) {
         return readTables(dv);
