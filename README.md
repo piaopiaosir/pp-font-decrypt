@@ -1,6 +1,6 @@
 # font-decrypt
 
-雨课堂 + 学习通 **字体混淆解密库**。单文件、零依赖、全内嵌，供油猴脚本通过 `@require` 引用。
+雨课堂 + 学习通 **字体混淆解密库**。单文件、零依赖、全内嵌，供油猴脚本通过 `@require` 引用。v1.2.0 起自带**剪贴板解密**：复制页面文字不再得到乱码。
 
 解密全程在浏览器里完成，**不依赖任何后端服务**。
 
@@ -10,7 +10,7 @@
 
 ```js
 // ==UserScript==
-// @resource     fontDecryptLib  https://cdn.jsdmirror.com/gh/piaopiaosir/pp-font-decrypt@v1.1.0/font-decrypt.js
+// @resource     fontDecryptLib  https://cdn.jsdmirror.com/gh/piaopiaosir/pp-font-decrypt@v1.2.0/font-decrypt.js
 // @grant        GM_getResourceText
 // ==/UserScript==
 
@@ -27,7 +27,7 @@
 也可以用 `@require`（脚本管理器会在脚本前自动执行，但它拉失败时**没有任何信号**，`window.FontDecrypt` 会一直是 `undefined`，务必自己检测）：
 
 ```js
-// @require      https://cdn.jsdmirror.com/gh/piaopiaosir/pp-font-decrypt@v1.1.0/font-decrypt.js
+// @require      https://cdn.jsdmirror.com/gh/piaopiaosir/pp-font-decrypt@v1.2.0/font-decrypt.js
 ```
 
 引入后全局可用 `window.FontDecrypt`：
@@ -67,6 +67,28 @@ const plain = FD.cloneDecrypted(questionElement, 'ykt'); // 或 'cx'
 const html = plain.outerHTML;
 ```
 
+### 剪贴板解密（v1.2.0 起自动接管）
+
+库加载后会自动接管当前文档及**所有同源 iframe**（含后加载/被替换的）的 `copy` 事件：把选区文本解一遍再写回剪贴板，页面本身一个字节都不改。
+
+- 学习通：没解过密的页面会现场建表，用户先复制也能拿到明文；
+- 雨课堂：字体表就绪时按表解码（`FD.yktPrepare()` 之后效果最好）；
+- 只处理普通文本选区，输入框 / 文本域 / `contenteditable` 一律跳过；
+- 同一页面重复加载库是幂等的（每文档只挂一个监听）。
+
+需要关闭自动接管（比如自己要做剪贴板逻辑）：
+
+```js
+window.__PP_FONT_DECRYPT_NO_CLIPBOARD__ = true; // 必须在库加载前设置
+```
+
+手动安装 / 手动解码：
+
+```js
+FD.installClipboard(document);            // 幂等，递归同源 iframe
+const plain = FD.decodeText(cipherText, document);
+```
+
 ## API
 
 | 方法 | 说明 |
@@ -79,6 +101,8 @@ const html = plain.outerHTML;
 | `FD.yktMap()` | 拿当前已就绪的映射表，未就绪返回 `null` |
 | `FD.yktStats()` | 诊断：`{exact, geom, fail, total}` |
 | `FD.cloneDecrypted(el, platform)` | 克隆并解密，返回克隆体；失败时返回未解密的克隆体 |
+| `FD.decodeText(text, doc)` | v1.2.0：解码一段文本（学习通 + 雨课堂），解不了时原样返回 |
+| `FD.installClipboard(doc)` | v1.2.0：给文档及同源 iframe 子树挂 `copy` 解密（幂等） |
 | `FD.tables` | 两张表的版本标识 |
 
 ## 工作原理
@@ -92,6 +116,13 @@ const html = plain.outerHTML;
 | 字形指纹 | `md5(Typr.glyphToPath)` 取后 8 位 | `FNV-1a(glyf 原始点坐标)` 取 8 位 |
 | 查表方式 | 单级精确匹配 | **两级**：精确坐标 → 几何兜底 |
 | 表规模 | 20906 条 | 20975 条 + 881 条兜底 |
+
+## v1.2.0 变更（剪贴板解密）
+
+- 页面文字被混淆字体覆盖时，选中复制得到的是密文码点。v1.2.0 在 `copy` 事件里解码选区并写回剪贴板，页面 DOM 不动；
+- 自动递归安装到**同源 iframe 并用 1.5s 周期重扫**：学习通作业/测验都在 iframe 里，且 iframe 是后加载、内容会被整页替换的，只在顶层装一次永远装不到深层的 `frame_content`；
+- 新增 `FD.decodeText()` / `FD.installClipboard()`，宿主可手动接管；
+- 库加载即自动接管，可用 `window.__PP_FONT_DECRYPT_NO_CLIPBOARD__ = true` 关闭。
 
 ## v1.1.0 变更（学习通解密方式）
 
@@ -110,7 +141,7 @@ v1.1.0 改为：
 
 ## 体积
 
-单个文件约 **656 KB**（gzip 后约 **321 KB**）。表数据占绝大部分，属于一次性加载，油猴会永久缓存。
+单个文件约 **667 KB**（gzip 后约 **330 KB**）。表数据占绝大部分，属于一次性加载，油猴会永久缓存。
 
 ## 已知限制
 

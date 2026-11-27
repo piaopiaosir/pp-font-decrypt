@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         font-decrypt
 // @namespace    https://github.com/piaopiaosir/pp-font-decrypt
-// @version      1.1.0
-// @description  雨课堂 + 学习通 字体混淆解密库（供 @require 引用）
+// @version      1.2.0
+// @description  雨课堂 + 学习通 字体混淆解密库（供 @require 引用），含剪贴板复制解密
 // @author       piaopiaosir
 // @license      MIT
 // @homepage     https://github.com/piaopiaosir/pp-font-decrypt
@@ -968,10 +968,138 @@ function readyMap() {
   }
 
   // ============================================================
+  // 剪贴板解密（学习通 / 雨课堂通用）
+  //
+  // 页面文字被混淆字体覆盖时，用户选中的是密文码点，复制出来就是乱码。
+  // 在 copy 事件里把选区文本解一遍再写回 clipboardData，只改文本、不动页面。
+  //
+  // 关键点：作业/测验内容都在 iframe 里，而且 iframe 是后加载、会被整页替换的，
+  // 所以安装必须递归到同源 iframe 并且周期性重扫。
+  // ============================================================
+  var clipboardInstalled = typeof WeakSet === 'function' ? new WeakSet() : null;
+  var clipboardFallback = [];
+  var clipboardTimer = null;
+  var clipboardAutoStarted = false;
+
+  /**
+   * 解码一段可能带密文的文本。
+   * 不能依赖 DOM 已经解过密：用户常常在脚本处理之前就先复制。
+   * @param {string} text
+   * @param {Document} [d] 选区所在文档
+   * @returns {string}
+   */
+  function decodeClipboardText(text, d) {
+    if (!text) return text;
+    var owner = d || doc();
+    var decoded = text;
+    // 学习通：先尝试用现成的码点表；没解过密的文档现场建表（只在有密文时）
+    try {
+      if (owner) {
+        if (!owner.__ppCipherCharMap && owner.querySelector && owner.querySelector('.font-cxsecret')) {
+          buildCxCharMap(owner);
+        }
+        if (owner.__ppCipherCharMap) decoded = _ppApplyCipherMap(decoded, owner);
+      }
+    } catch (e) {}
+    // 雨课堂：字体异步加载，没就绪时 readyMap() 返回 null，原样返回
+    var prevDoc = currentDoc;
+    try {
+      if (owner) currentDoc = owner;
+      var map = readyMap();
+      if (map && typeof map.get === 'function') decoded = mapChars(decoded, map);
+    } catch (e) {
+    } finally {
+      currentDoc = prevDoc;
+    }
+    return decoded;
+  }
+
+  function writeDecodedClipboard(event, owner) {
+    var sel = owner && owner.getSelection ? owner.getSelection() : null;
+    var text = sel ? String(sel) : '';
+    if (!text) return;
+    var decoded = decodeClipboardText(text, owner);
+    if (!decoded || decoded === text) return;
+    try {
+      if (event.clipboardData) {
+        event.clipboardData.setData('text/plain', decoded);
+        event.preventDefault();
+      }
+    } catch (e) {}
+  }
+
+  function onClipboardCopy(event) {
+    try {
+      if (!event || event.type !== 'copy') return;
+      var target = event.target;
+      if (target && target.nodeType === 1 && target.closest &&
+          target.closest("input,textarea,[contenteditable='true']")) return;
+      var owner = (target && target.ownerDocument) || doc();
+      writeDecodedClipboard(event, owner);
+    } catch (e) {}
+  }
+
+  /** 给单个文档挂 copy 监听（幂等） */
+  function installClipboardDoc(target) {
+    if (!target) return false;
+    if (clipboardInstalled) {
+      if (clipboardInstalled.has(target)) return true;
+      clipboardInstalled.add(target);
+    } else {
+      for (var i = 0; i < clipboardFallback.length; i++) {
+        if (clipboardFallback[i] === target) return true;
+      }
+      clipboardFallback.push(target);
+    }
+    try {
+      target.addEventListener('copy', onClipboardCopy, true);
+    } catch (e) {
+      return false;
+    }
+    return true;
+  }
+
+  /** 递归安装到同源 iframe（含已安装过的文档，iframe 内容随时会被替换） */
+  function installClipboardTree(root, depth) {
+    var target = root || (typeof document !== 'undefined' ? document : null);
+    if (!target || depth > 6) return;
+    installClipboardDoc(target);
+    var frames;
+    try {
+      frames = target.querySelectorAll('iframe');
+    } catch (e) {
+      return;
+    }
+    for (var i = 0; i < frames.length; i++) {
+      var sub = null;
+      try {
+        sub = frames[i].contentDocument;
+      } catch (e) {}
+      if (sub) installClipboardTree(sub, depth + 1);
+    }
+  }
+
+  function autoInstallClipboard() {
+    if (clipboardAutoStarted) return;
+    clipboardAutoStarted = true;
+    var run = function () {
+      try {
+        installClipboardTree(typeof document !== 'undefined' ? document : null, 0);
+      } catch (e) {}
+    };
+    run();
+    try {
+      if (typeof setInterval === 'function' && !clipboardTimer) {
+        clipboardTimer = setInterval(run, 1500);
+      }
+    } catch (e) {}
+  }
+
+  // ============================================================
   // 对外 API
   // ============================================================
   var API = {
-    version: '1.1.0',
+    version: '1.2.0',
     tables: {
       cx: 'cx-resource-v2',
       ykt: 'shs-sc-2.004',
@@ -1062,6 +1190,16 @@ function readyMap() {
       return clone;
     },
 
+    /** 剪贴板：解码一段文本（学习通 + 雨课堂），解码不了时原样返回 */
+    decodeText: function (text, d) {
+      return decodeClipboardText(text, d);
+    },
+    /** 剪贴板：给文档及其同源 iframe 子树安装 copy 解密（幂等，可重复调用） */
+    installClipboard: function (d) {
+      installClipboardTree(d || doc(), 0);
+      return true;
+    },
+
     /** 诊断用 */
     yktStats: function () {
       try {
@@ -1130,5 +1268,11 @@ function readyMap() {
   root.FontDecrypt = API;
   try {
     if (typeof unsafeWindow !== 'undefined') unsafeWindow.FontDecrypt = API;
+  } catch (e) {}
+
+  // 默认自动接管复制：宿主脚本不用额外调用；需要关闭时在加载前设置
+  // window.__PP_FONT_DECRYPT_NO_CLIPBOARD__ = true
+  try {
+    if (root.__PP_FONT_DECRYPT_NO_CLIPBOARD__ !== true) autoInstallClipboard();
   } catch (e) {}
 })(typeof unsafeWindow !== 'undefined' ? unsafeWindow : window);
