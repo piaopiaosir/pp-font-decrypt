@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         font-decrypt
 // @namespace    https://github.com/piaopiaosir/pp-font-decrypt
-// @version      1.2.0
+// @version      1.2.1
 // @description  雨课堂 + 学习通 字体混淆解密库（供 @require 引用），含剪贴板复制解密
 // @author       piaopiaosir
 // @license      MIT
@@ -47,53 +47,34 @@
   // 内置 MD5（自包含，不依赖宿主的 @require blueimp-md5）
   // 与 blueimp-md5 对同一字符串输出一致；仅用于学习通字形签名。
   // ============================================================
+  const MD5_K = new Int32Array(64);
+  const MD5_S = [
+    7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+    5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+    4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+    6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+  ];
+  for (var k2 = 0; k2 < 64; k2++) MD5_K[k2] = Math.floor(Math.abs(Math.sin(k2 + 1)) * 4294967296) | 0;
+
   function md5(input) {
     var s = String(input);
-    var bytes = [];
-    for (var i = 0; i < s.length; i++) {
-      var c = s.charCodeAt(i);
-      if (c < 0x80) bytes.push(c);
-      else if (c < 0x800) bytes.push(0xc0 | (c >> 6), 0x80 | (c & 63));
-      else if (c < 0xd800 || c >= 0xe000)
-        bytes.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
-      else {
-        i++;
-        var cp = (((c & 0x3ff) << 10) | (s.charCodeAt(i) & 0x3ff)) + 0x10000;
-        bytes.push(
-          0xf0 | (cp >> 18),
-          0x80 | ((cp >> 12) & 63),
-          0x80 | ((cp >> 6) & 63),
-          0x80 | (cp & 63),
-        );
-      }
+    // 字形路径的 JSON 通常全为 ASCII，直接写入最终缓冲区。
+    const ascii = !/[^\x00-\x7f]/.test(s);
+    const encoded = ascii ? null : new TextEncoder().encode(s);
+    const length = ascii ? s.length : encoded.length;
+    const bytes = new Uint8Array(Math.ceil((length + 9) / 64) * 64);
+    if (ascii) {
+      for (let i = 0; i < length; i++) bytes[i] = s.charCodeAt(i);
+    } else {
+      bytes.set(encoded);
     }
-    var bitLen = bytes.length * 8;
-    bytes.push(0x80);
-    while (bytes.length % 64 !== 56) bytes.push(0);
-    var lo = bitLen >>> 0;
-    var hi = Math.floor(bitLen / 4294967296);
-    bytes.push(lo & 255, (lo >>> 8) & 255, (lo >>> 16) & 255, (lo >>> 24) & 255);
-    bytes.push(hi & 255, (hi >>> 8) & 255, (hi >>> 16) & 255, (hi >>> 24) & 255);
+    bytes[length] = 0x80;
+    const view = new DataView(bytes.buffer);
+    view.setUint32(bytes.length - 8, length * 8, true);
+    view.setUint32(bytes.length - 4, Math.floor(length / 0x20000000), true);
 
     var a0 = 0x67452301, b0 = 0xefcdab89, c0 = 0x98badcfe, d0 = 0x10325476;
-    var K = [];
-    var S = [
-      7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
-      5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
-      4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
-      6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
-    ];
-    for (var k2 = 0; k2 < 64; k2++) K[k2] = Math.floor(Math.abs(Math.sin(k2 + 1)) * 4294967296) | 0;
-
     for (var off = 0; off < bytes.length; off += 64) {
-      var M = [];
-      for (var j = 0; j < 16; j++) {
-        M[j] =
-          bytes[off + j * 4] |
-          (bytes[off + j * 4 + 1] << 8) |
-          (bytes[off + j * 4 + 2] << 16) |
-          (bytes[off + j * 4 + 3] << 24);
-      }
       var A = a0, B = b0, C = c0, D = d0;
       for (var g = 0; g < 64; g++) {
         var F, gi;
@@ -101,11 +82,11 @@
         else if (g < 32) { F = (D & B) | (~D & C); gi = (5 * g + 1) % 16; }
         else if (g < 48) { F = B ^ C ^ D; gi = (3 * g + 5) % 16; }
         else { F = C ^ (B | ~D); gi = (7 * g) % 16; }
-        F = (F + A + K[g] + M[gi]) | 0;
+        F = (F + A + MD5_K[g] + view.getInt32(off + gi * 4, true)) | 0;
         A = D;
         D = C;
         C = B;
-        B = (B + ((F << S[g]) | (F >>> (32 - S[g])))) | 0;
+        B = (B + ((F << MD5_S[g]) | (F >>> (32 - MD5_S[g])))) | 0;
       }
       a0 = (a0 + A) | 0;
       b0 = (b0 + B) | 0;
@@ -250,17 +231,6 @@
     return _ppFontTableCache;
   }
 
-  function _ppApplyCipherMap(text, doc) {
-    const map = doc && doc.__ppCipherCharMap;
-    if (!map || !text) return text;
-    let out = "";
-    for (let i = 0; i < text.length; i++) {
-      const codePoint = text.charCodeAt(i);
-      out += map[codePoint] ? String.fromCharCode(map[codePoint]) : text[i];
-    }
-    return out;
-  }
-
   /** 诊断信息挂在 doc 上，cxStats() 直接读，不改变任何解密行为 */
   function setCxDiag(doc, diag) {
     try {
@@ -300,11 +270,38 @@
     return data || null;
   }
 
+  // 动态换题时只解析新增字符。按样式节点隔离，字体内容变化后整份替换。
+  const cxFonts = new WeakMap();
+  function getCxFont(doc, style, data) {
+    const cached = cxFonts.get(style);
+    if (cached && cached.data === data) return cached;
+    let bytes;
+    try {
+      if (typeof Uint8Array.fromBase64 === "function") {
+        bytes = Uint8Array.fromBase64(data);
+      } else {
+        const raw = window.atob(data);
+        bytes = new Uint8Array(raw.length);
+        for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+      }
+    } catch (e) {
+      setCxDiag(doc, { ok: false, reason: "base64-decode", error: String((e && e.message) || e) });
+      return;
+    }
+    try {
+      const entry = { data, font: new Font_1(bytes.buffer), size: bytes.length, glyphs: new Map() };
+      cxFonts.set(style, entry);
+      return entry;
+    } catch (e) {
+      setCxDiag(doc, { ok: false, reason: "font-parse", error: String((e && e.message) || e), bytes: bytes.length });
+    }
+  }
+
   /**
    * 建表：码点 -> 真字码点
    * @returns {Object|undefined} 失败时返回 undefined，并把原因写进 doc.__ppCipherDiag
    */
-  function buildCxCharMap(doc) {
+  function buildCxCharMap(doc, encryptedEls) {
     const cipherStyle = findCipherStyle(doc);
     if (!cipherStyle) {
       setCxDiag(doc, { ok: false, reason: "no-style", message: "没找到含 font-cxsecret / @font-face 的 <style>" });
@@ -315,36 +312,18 @@
       setCxDiag(doc, { ok: false, reason: "no-base64", message: "样式里没有 base64 字体数据" });
       return;
     }
-    const encryptedEls = doc.querySelectorAll(".font-cxsecret");
+    if (!encryptedEls) encryptedEls = doc.querySelectorAll(".font-cxsecret");
     if (!encryptedEls.length) {
       setCxDiag(doc, { ok: false, reason: "no-target", message: "文档里没有 .font-cxsecret 节点" });
       return;
     }
 
-    let raw;
-    try {
-      raw = window.atob(fontData);
-    } catch (e) {
-      setCxDiag(doc, { ok: false, reason: "base64-decode", error: String((e && e.message) || e) });
-      return;
-    }
-    const buf = new ArrayBuffer(raw.length);
-    const bytes = new Uint8Array(buf);
-    for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
-
-    let fontObj;
-    try {
-      fontObj = new Font_1(buf);
-    } catch (e) {
-      // 字体换成 woff2 / 结构变化时 Typr 会抛错，旧版这里被 cxDecode 的 try 吞掉，完全查不到
-      setCxDiag(doc, { ok: false, reason: "font-parse", error: String((e && e.message) || e), bytes: bytes.length });
-      return;
-    }
-
+    const entry = getCxFont(doc, cipherStyle, fontData);
+    if (!entry) return;
+    const { font, glyphs } = entry;
     const ttfTable = _ppGetFontTable();
     const charMap = {};
-    const pendingPoints = [];
-    const seenPoints = new Set();
+    const points = new Set();
     // 只扫「实际出现过」的密文码点（老版本扫全区间 20902 个码点，慢一个数量级）。
     // 但必须连属性值一起扫：以前只扫 innerHTML，aria-label / data / alt 里的
     // 密文根本进不了表，解密时自然一个都换不掉。
@@ -352,10 +331,7 @@
       if (!text) return;
       for (let j = 0; j < text.length; j++) {
         const cp = text.charCodeAt(j);
-        if (cp >= 19968 && cp <= 40870 && !seenPoints.has(cp)) {
-          seenPoints.add(cp);
-          pendingPoints.push(cp);
-        }
+        if (cp >= 19968 && cp <= 40870) points.add(cp);
       }
     };
     const collectAttrs = (node) => {
@@ -368,41 +344,39 @@
     };
     for (let i = 0; i < encryptedEls.length; i++) {
       const el = encryptedEls[i];
-      collect(el.innerHTML);
+      collect(el.textContent);
       collectAttrs(el);
       const children = el.querySelectorAll("*");
       for (let j = 0; j < children.length; j++) collectAttrs(children[j]);
     }
-    const total = pendingPoints.length;
-    pendingPoints.sort((a, b) => a - b);
+    const total = points.size;
     let glyphErrors = 0;
     let firstError = null;
-    while (pendingPoints.length) {
-      const codePoint = pendingPoints.shift();
-      let glyphId = 0;
-      let pathData = null;
-      try {
-        glyphId = fontObj.codeToGlyph(codePoint);
-        if (!glyphId) continue;
-        pathData = fontObj.glyphToPath(glyphId);
-      } catch (e) {
-        // 单个码点解析失败（生僻 cmap 格式等）不能拖垮整页，记下首个错误继续
-        glyphErrors++;
-        if (!firstError) firstError = String((e && e.message) || e);
-        continue;
+    let firstErrorPoint = Infinity;
+    let mapped = 0;
+    // Set 迭代会继续访问新加入的码点，不必每次插入都重新排序。
+    for (const codePoint of points) {
+      if (!glyphs.has(codePoint)) {
+        try {
+          const glyphId = font.codeToGlyph(codePoint);
+          // null 表示字体缺字，undefined 表示有字形但字表未命中。
+          const value = glyphId ? ttfTable[md5(JSON.stringify(font.glyphToPath(glyphId))).slice(24)] : null;
+          glyphs.set(codePoint, value);
+        } catch (e) {
+          glyphErrors++;
+          if (codePoint < firstErrorPoint) {
+            firstErrorPoint = codePoint;
+            firstError = String((e && e.message) || e);
+          }
+          continue;
+        }
       }
-      const signature = md5(JSON.stringify(pathData)).slice(24);
-      charMap[codePoint] = ttfTable[signature];
-      const decodedPoint = String.fromCharCode(charMap[codePoint]).charCodeAt(0);
-      if (decodedPoint > codePoint && decodedPoint >= 19968 && decodedPoint <= 40870 && !seenPoints.has(decodedPoint)) {
-        seenPoints.add(decodedPoint);
-        pendingPoints.push(decodedPoint);
-        pendingPoints.sort((a, b) => a - b);
-      }
+      const decodedPoint = glyphs.get(codePoint);
+      if (decodedPoint === null) continue;
+      charMap[codePoint] = decodedPoint;
+      if (decodedPoint) mapped++;
     }
 
-    const mapped = Object.keys(charMap).filter((cp) => charMap[cp]).length;
-    doc.__ppCipherCharMap = charMap;
     setCxDiag(doc, {
       ok: mapped > 0,
       reason: mapped > 0 ? null : glyphErrors > 0 ? "glyph-error" : "table-miss",
@@ -411,7 +385,7 @@
       glyphErrors: glyphErrors,
       error: firstError,
       styleChars: (cipherStyle.textContent || "").length,
-      fontBytes: bytes.length,
+      fontBytes: entry.size,
     });
     return charMap;
   }
@@ -421,14 +395,11 @@
    * @returns {{ok:boolean,mapped:number,total:number,leftover:number,reason?:string}}
    */
   function decodeCipherFont(doc) {
-    const charMap = buildCxCharMap(doc);
+    const encryptedEls = doc.querySelectorAll(".font-cxsecret");
+    const charMap = buildCxCharMap(doc, encryptedEls);
     if (!charMap) {
       const diag = (doc && doc.__ppCipherDiag) || {};
-      return { ok: false, mapped: 0, total: 0, leftover: doc ? doc.querySelectorAll(".font-cxsecret").length : 0, reason: diag.reason || "unknown", message: diag.message };
-    }
-    const encryptedEls = doc.querySelectorAll(".font-cxsecret");
-    if (!encryptedEls.length) {
-      return { ok: false, mapped: 0, total: 0, leftover: 0, reason: "no-target" };
+      return { ok: false, mapped: 0, total: 0, leftover: encryptedEls.length, reason: diag.reason || "unknown", message: diag.message };
     }
     // 老做法是「逐字符 new RegExp 替换 innerHTML」，两个硬伤：
     //   1. 密文汉字若出现在标签名/属性里会被一起换掉，结构直接坏掉（<img>、嵌套 span）；
@@ -437,13 +408,14 @@
     const map = toCharMap(charMap);
     let textNodes = 0;
     let attrCount = 0;
-    for (let i = 0; i < encryptedEls.length; i++) {
-      const el = encryptedEls[i];
-      textNodes += applyCxMapToText(el, map);
-      attrCount += applyCxMapToAttributes(el, map);
-      el.classList.remove("font-cxsecret");
+    if (map.size) {
+      for (const el of topTargets(encryptedEls, "font-cxsecret")) {
+        if (!containsMappedText(el, map)) continue;
+        textNodes += applyMapToText(el, map);
+        attrCount += applyCxMapToAttributes(el, map);
+        clearTargets(el, "font-cxsecret");
+      }
     }
-    doc.__ppCipherCharMap = charMap;
     const diag = doc.__ppCipherDiag || {};
     const leftover = doc.querySelectorAll(".font-cxsecret").length;
     return {
@@ -675,17 +647,7 @@ function parseGlyph(dv, off, end) {
   //#endregion
 
   //#region 雨课堂 · 字体发现与建表
-/**
-* 由字体文件重建本次映射 + 字体发现与缓存。
-* 搬自 ykt_template.js 源 205-308 行，控制流一行未改。
-*
-* 这几个函数碰 DOM 和网络，一律走 ../env 现取，不在模块顶层求值 document ——
-* 脚本是 document-start 注入的，模块求值那一刻 body 还不存在。
-*
-* 例外：ensureUrl 里的 fetch 照搬旧版的**裸 fetch**（沙箱那份），没换成 win().fetch。
-* 这里只是下载一个公开 CDN 上的字体文件，用哪个 window 的 fetch 语义不同（沙箱 fetch
-* 不受页面改写影响），旧版实测是好使的，不自作主张改。
-*/
+/** 由字体文件重建本次映射。 */
 function buildMap(buf) {
 	const LUT = getLUT(), GLUT = getGLUT();
 	const dv = new DataView(buf), t = readTables(dv);
@@ -720,18 +682,17 @@ function buildMap(buf) {
 	};
 	return map;
 }
-/** url -> { state, map }。diagnose 也要读它，所以导出 */
+/** 同一 URL 共享一个加载任务和映射。 */
 var cache = /* @__PURE__ */ new Map();
-var lastUrl = null;
-function findFontUrl() {
-	const styles = doc().querySelectorAll("style");
+function findFontUrl(owner = doc()) {
+	const styles = owner.querySelectorAll("style");
 	for (let i = styles.length - 1; i >= 0; i--) {
 		const txt = styles[i].textContent;
 		if (!txt || txt.indexOf("exam-data-decrypt-font") === -1) continue;
 		const m = FONT_URL_RE.exec(txt);
 		if (m) return m[1];
 	}
-	const sheets = doc().styleSheets;
+	const sheets = owner.styleSheets;
 	for (let s = sheets.length - 1; s >= 0; s--) {
 		let rules;
 		try {
@@ -746,41 +707,28 @@ function findFontUrl() {
 		}
 	}
 	try {
-		const res = performance.getEntriesByType("resource");
+		const res = owner.defaultView?.performance?.getEntriesByType("resource") || [];
 		for (let j = res.length - 1; j >= 0; j--) if (FONT_URL_RE.test(res[j].name)) return res[j].name;
 	} catch (e) {}
 	return null;
 }
-function ensureFont() {
-	let url;
-	try {
-		url = findFontUrl();
-	} catch (e) {
-		return;
-	}
-	if (!url) return;
-	lastUrl = url;
-	ensureUrl(url);
-}
-/**
-* 指定「当前这一份字体」。
-*
-* 复制解密那条线优先用 findFontUrl() 从页面 CSS 里扒 URL，扒不到就退回这里存的这一份。
-* AI 那条线从接口 data.font 拿到的 URL 更可靠（就是本次请求专属的那一套），
-* 所以抓到题目时要调一下这个，让两条线用同一份字体。
-* 对应 legacy/ai_section.js:134 的 `lastUrl = d.font;  // 复制解密也跟着用这一份`。
-*/
-function setActiveFont(url) {
-	if (url) lastUrl = url;
-}
 function ensureUrl(url) {
-	if (!url || cache.has(url)) return;
-	const ent = {
-		state: "loading",
-		map: null
+	const cached = cache.get(url);
+	if (cached) return cached;
+	// Bound completed entries without evicting concurrent downloads.
+	if (cache.size >= 16) {
+		for (const [key, item] of cache) {
+			if (item.state !== "loading") cache.delete(key);
+			if (cache.size < 16) break;
+		}
+	}
+	const ent = { state: "loading", map: null, waiters: 0 };
+	const controller = typeof AbortController === "function" ? new AbortController() : null;
+	ent.cancel = () => {
+		if (cache.get(url) === ent) cache.delete(url);
+		controller?.abort();
 	};
-	cache.set(url, ent);
-	fetch(url, { credentials: "omit" }).then(function(r) {
+	ent.pending = fetch(url, { credentials: "omit", signal: controller?.signal }).then(function(r) {
 		if (!r.ok) throw new Error("HTTP " + r.status);
 		return r.arrayBuffer();
 	}).then(function(buf) {
@@ -790,36 +738,42 @@ function ensureUrl(url) {
 		console.log(LOG, "字体解析完成 " + url.split("/").pop() + "：还原 " + ent.map.size + "/" + s.total + " 字" + (s.geom ? "（其中 " + s.geom + " 字靠几何指纹兜底，建议反馈作者更新字表）" : "") + (s.fail ? "，" + s.fail + " 字无法识别" : ""));
 	}).catch(function(e) {
 		ent.state = "error";
-		ent.error = e;
+		if (cache.get(url) === ent) cache.delete(url);
 		console.warn(LOG, "字体加载或解析失败：", url, e);
 	});
+	cache.set(url, ent);
+	return ent;
 }
-function loadFont(url, cb) {
-	ensureUrl(url);
-	const t0 = Date.now();
-	(function poll() {
-		const ent = cache.get(url);
-		if (ent && ent.state === "ready") {
-			cb(null, ent.map);
-			return;
+
+function loadFont(url) {
+	const ent = ensureUrl(url);
+	if (ent.state !== "loading") return Promise.resolve(ent.state === "ready");
+	// 并发调用共享下载和建表，每个调用仍有独立的等待上限。
+	ent.waiters++;
+	return new Promise(function(resolve) {
+		let settled = false;
+		function finish(ok) {
+			if (settled) return;
+			settled = true;
+			ent.waiters--;
+			if (!ent.waiters && ent.state === "loading") ent.cancel();
+			resolve(ok);
 		}
-		if (ent && ent.state === "error") {
-			cb(String(ent.error && ent.error.message || ent.error || "解析失败"));
-			return;
-		}
-		if (Date.now() - t0 > 2e4) {
-			cb("字体加载超时");
-			return;
-		}
-		setTimeout(poll, 200);
-	})();
+		const timer = setTimeout(() => finish(false), 20000);
+		ent.pending.then(function() {
+			clearTimeout(timer);
+			finish(ent.state === "ready");
+		});
+	});
 }
-function readyMap() {
+
+function readyMap(owner) {
+	if (!cache.size) return null;
 	let url = null;
 	try {
-		url = findFontUrl();
+		url = findFontUrl(owner);
 	} catch (e) {}
-	const ent = cache.get(url || lastUrl || "");
+	const ent = cache.get(url);
 	return ent && ent.state === "ready" ? ent.map : null;
 }
   //#endregion
@@ -848,6 +802,42 @@ function readyMap() {
     return map;
   }
 
+  // Ignore unrelated UI updates, but invalidate synchronously on target or font changes.
+  function affectsCx(records) {
+    const selector = "style,.font-cxsecret";
+    return records.some(record => {
+      if (!record || !record.target) return true;
+      const target = record.target.nodeType === 1 ? record.target : record.target.parentElement;
+      if (target?.closest?.(selector)) return true;
+      if (record.attributeName === "class" && /(?:^|\s)font-cxsecret(?:\s|$)/.test(record.oldValue || "")) return true;
+      const contains = n => n.matches?.(selector) || n.querySelector?.(selector);
+      return Array.from(record.addedNodes || []).some(contains) || Array.from(record.removedNodes || []).some(contains);
+    });
+  }
+  const cxCloneMaps = new WeakMap();
+  function cxCloneMap(owner) {
+    const cached = cxCloneMaps.get(owner);
+    if (cached) {
+      // 同一任务内可能先改题再克隆，此时回调还未执行。
+      if (!affectsCx(cached.observer.takeRecords())) return cached.map;
+      cached.observer.disconnect();
+      cxCloneMaps.delete(owner);
+    }
+    const codes = buildCxCharMap(owner);
+    if (!codes) return null;
+    const map = toCharMap(codes);
+    if (typeof MutationObserver === "function" && owner.nodeType === 9) {
+      const observer = new MutationObserver(records => {
+        if (!affectsCx(records)) return;
+        observer.disconnect();
+        cxCloneMaps.delete(owner);
+      });
+      observer.observe(owner, { subtree: true, childList: true, characterData: true, attributes: true, attributeOldValue: true });
+      cxCloneMaps.set(owner, { observer, map });
+    }
+    return map;
+  }
+
   /** 按 Map 解码字符串；表里没有的字符原样保留 */
   function mapCharsByCode(text, map) {
     if (!text || !map.size) return text;
@@ -866,15 +856,13 @@ function readyMap() {
    * <img>、嵌套 span 这些结构也不会被压平。
    * @returns {number} 实际改动的文本节点数
    */
-  function applyCxMapToText(el, map) {
+  function applyMapToText(el, map) {
     var ownerDoc = el.ownerDocument || doc();
     if (!ownerDoc || typeof ownerDoc.createTreeWalker !== 'function') return 0;
     var walker = ownerDoc.createTreeWalker(el, 4 /* NodeFilter.SHOW_TEXT */, null);
-    var nodes = [];
-    while (walker.nextNode()) nodes.push(walker.currentNode);
     var changed = 0;
-    for (var i = 0; i < nodes.length; i++) {
-      var node = nodes[i];
+    var node;
+    while ((node = walker.nextNode())) {
       var next = mapCharsByCode(node.nodeValue, map);
       if (next !== node.nodeValue) {
         node.nodeValue = next;
@@ -892,12 +880,10 @@ function readyMap() {
    */
   function applyCxMapToAttributes(el, map) {
     if (!map.size) return 0;
-    var nodes = [el];
     var children = el.querySelectorAll('*');
-    for (var i = 0; i < children.length; i++) nodes.push(children[i]);
     var changed = 0;
-    for (var n = 0; n < nodes.length; n++) {
-      var attrs = nodes[n].attributes;
+    for (var n = 0; n <= children.length; n++) {
+      var attrs = (n === 0 ? el : children[n - 1]).attributes;
       if (!attrs) continue;
       for (var j = 0; j < attrs.length; j++) {
         var attr = attrs[j];
@@ -912,7 +898,28 @@ function readyMap() {
     return changed;
   }
 
-  /** 学习通：把 root 下（含自身）所有 .font-cxsecret 解密（文本节点 + 属性） */
+  function topTargets(nodes, className) {
+    return Array.from(nodes).filter(el => !el.parentElement?.closest?.("." + className));
+  }
+
+  function containsMappedText(el, map) {
+    const matches = text => {
+      for (const ch of text || "") if (map.has(ch)) return true;
+      return false;
+    };
+    if (matches(el.textContent)) return true;
+    for (const node of [el, ...el.querySelectorAll("*")]) {
+      for (const attr of node.attributes || []) {
+        if (!CX_ATTR_SKIP[attr.name] && matches(attr.value)) return true;
+      }
+    }
+    return false;
+  }
+
+  function clearTargets(el, name) {
+    el.classList.remove(name);
+    el.querySelectorAll("." + name).forEach(child => child.classList.remove(name));
+  }
   function applyCxMap(rootEl, charMap) {
     var map = charMap instanceof Map ? charMap : toCharMap(charMap);
     var targets = [];
@@ -921,10 +928,11 @@ function readyMap() {
       targets.push(el);
     });
     var changed = 0;
-    targets.forEach(function (el) {
-      changed += applyCxMapToText(el, map);
+    topTargets(targets, "font-cxsecret").forEach(function (el) {
+      if (!map.size || !containsMappedText(el, map)) return;
+      changed += applyMapToText(el, map);
       changed += applyCxMapToAttributes(el, map);
-      el.classList.remove('font-cxsecret');
+      clearTargets(el, "font-cxsecret");
     });
     return changed;
   }
@@ -937,34 +945,12 @@ function readyMap() {
       targets.push(el);
     });
     var changed = 0;
-    targets.forEach(function (el) {
-      // 必须用元素自己的 document：雨课堂题目在 iframe 里，
-      // 顶层帧的 document.createTreeWalker 走不进另一个文档。
-      var ownerDoc = el.ownerDocument || doc();
-      if (!ownerDoc || typeof ownerDoc.createTreeWalker !== 'function') return;
-      var walker = ownerDoc.createTreeWalker(el, 4 /* NodeFilter.SHOW_TEXT */, null);
-      var nodes = [];
-      while (walker.nextNode()) nodes.push(walker.currentNode);
-      nodes.forEach(function (n) {
-        var next = mapChars(n.nodeValue, map);
-        if (next !== n.nodeValue) {
-          changed++;
-          n.nodeValue = next;
-        }
-      });
-      el.classList.remove('xuetangx-com-encrypted-font');
+    topTargets(targets, "xuetangx-com-encrypted-font").forEach(function (el) {
+      if (!map.size || !containsMappedText(el, map)) return;
+      changed += applyMapToText(el, map);
+      clearTargets(el, "xuetangx-com-encrypted-font");
     });
     return changed;
-  }
-
-  function mapChars(s, m) {
-    var outText = '';
-    for (var i = 0; i < s.length; i++) {
-      var ch = s[i];
-      var r = m.get(ch);
-      outText += r === undefined ? ch : r;
-    }
-    return outText;
   }
 
   // ============================================================
@@ -974,12 +960,8 @@ function readyMap() {
   // 在 copy 事件里把选区文本解一遍再写回 clipboardData，只改文本、不动页面。
   //
   // 关键点：作业/测验内容都在 iframe 里，而且 iframe 是后加载、会被整页替换的，
-  // 所以安装必须递归到同源 iframe 并且周期性重扫。
-  // ============================================================
-  var clipboardInstalled = typeof WeakSet === 'function' ? new WeakSet() : null;
-  var clipboardFallback = [];
-  var clipboardTimer = null;
-  var clipboardAutoStarted = false;
+  // 通过捕获 iframe 的 load 事件跟踪新增文档，无需轮询。
+  const clipboardInstalled = new WeakSet();
 
   /**
    * 解码一段可能带密文的文本。
@@ -990,35 +972,37 @@ function readyMap() {
    */
   function decodeClipboardText(text, d) {
     if (!text) return text;
-    var owner = d || doc();
-    var decoded = text;
-    // 学习通：先尝试用现成的码点表；没解过密的文档现场建表（只在有密文时）
     try {
-      if (owner) {
-        if (!owner.__ppCipherCharMap && owner.querySelector && owner.querySelector('.font-cxsecret')) {
-          buildCxCharMap(owner);
-        }
-        if (owner.__ppCipherCharMap) decoded = _ppApplyCipherMap(decoded, owner);
+      var owner = d || doc();
+      if (!owner?.querySelector) return text;
+      if (owner.querySelector(".font-cxsecret")) {
+        const map = cxCloneMap(owner);
+        if (map) return mapCharsByCode(text, map);
       }
-    } catch (e) {}
-    // 雨课堂：字体异步加载，没就绪时 readyMap() 返回 null，原样返回
-    var prevDoc = currentDoc;
-    try {
-      if (owner) currentDoc = owner;
-      var map = readyMap();
-      if (map && typeof map.get === 'function') decoded = mapChars(decoded, map);
-    } catch (e) {
-    } finally {
-      currentDoc = prevDoc;
-    }
-    return decoded;
+      if (owner.querySelector(".xuetangx-com-encrypted-font")) {
+        const map = readyMap(owner);
+        if (map) return mapCharsByCode(text, map);
+      }
+    } catch { /* The source frame may already have navigated. */ }
+    return text;
+  }
+
+  function inEditor(el) {
+    return el?.isContentEditable || el?.closest?.('input,textarea,[contenteditable]:not([contenteditable="false"])');
   }
 
   function writeDecodedClipboard(event, owner) {
     var sel = owner && owner.getSelection ? owner.getSelection() : null;
     var text = sel ? String(sel) : '';
     if (!text) return;
-    var decoded = decodeClipboardText(text, owner);
+    if (!sel.rangeCount || sel.rangeCount !== 1) return;
+    const node = sel.getRangeAt(0).commonAncestorContainer;
+    const el = node.nodeType === 1 ? node : node.parentElement;
+    if (inEditor(el)) return;
+    const marked = el?.closest?.(".font-cxsecret,.xuetangx-com-encrypted-font");
+    if (!marked) return;
+    const map = marked.classList.contains("font-cxsecret") ? cxCloneMap(owner) : readyMap(owner);
+    const decoded = map ? mapCharsByCode(text, map) : text;
     if (!decoded || decoded === text) return;
     try {
       if (event.clipboardData) {
@@ -1032,31 +1016,24 @@ function readyMap() {
     try {
       if (!event || event.type !== 'copy') return;
       var target = event.target;
-      if (target && target.nodeType === 1 && target.closest &&
-          target.closest("input,textarea,[contenteditable='true']")) return;
+      if (inEditor(target)) return;
       var owner = (target && target.ownerDocument) || doc();
       writeDecodedClipboard(event, owner);
     } catch (e) {}
   }
-
-  /** 给单个文档挂 copy 监听（幂等） */
-  function installClipboardDoc(target) {
-    if (!target) return false;
-    if (clipboardInstalled) {
-      if (clipboardInstalled.has(target)) return true;
-      clipboardInstalled.add(target);
-    } else {
-      for (var i = 0; i < clipboardFallback.length; i++) {
-        if (clipboardFallback[i] === target) return true;
-      }
-      clipboardFallback.push(target);
-    }
+  function onFrameLoad(event) {
+    if (event.target?.tagName !== "IFRAME") return;
     try {
-      target.addEventListener('copy', onClipboardCopy, true);
-    } catch (e) {
-      return false;
-    }
-    return true;
+      const frameDoc = event.target.contentDocument;
+      if (frameDoc) installClipboardTree(frameDoc, 0);
+    } catch (e) { /* cross-origin frame */ }
+  }
+
+  function installClipboardDoc(target) {
+    if (!target || clipboardInstalled.has(target) || !target.addEventListener) return;
+    target.addEventListener("copy", onClipboardCopy, true);
+    target.addEventListener("load", onFrameLoad, true);
+    clipboardInstalled.add(target);
   }
 
   /** 递归安装到同源 iframe（含已安装过的文档，iframe 内容随时会被替换） */
@@ -1066,7 +1043,7 @@ function readyMap() {
     installClipboardDoc(target);
     var frames;
     try {
-      frames = target.querySelectorAll('iframe');
+      frames = target.getElementsByTagName ? target.getElementsByTagName('iframe') : target.querySelectorAll('iframe');
     } catch (e) {
       return;
     }
@@ -1080,26 +1057,14 @@ function readyMap() {
   }
 
   function autoInstallClipboard() {
-    if (clipboardAutoStarted) return;
-    clipboardAutoStarted = true;
-    var run = function () {
-      try {
-        installClipboardTree(typeof document !== 'undefined' ? document : null, 0);
-      } catch (e) {}
-    };
-    run();
-    try {
-      if (typeof setInterval === 'function' && !clipboardTimer) {
-        clipboardTimer = setInterval(run, 1500);
-      }
-    } catch (e) {}
+    if (typeof document !== "undefined") installClipboardTree(document, 0);
   }
 
   // ============================================================
   // 对外 API
   // ============================================================
   var API = {
-    version: '1.2.0',
+    version: '1.2.1',
     tables: {
       cx: 'cx-resource-v2',
       ykt: 'shs-sc-2.004',
@@ -1142,24 +1107,20 @@ function readyMap() {
       }
     },
     /** 雨课堂：预热（下载字体 + 建表），返回 Promise<boolean> */
-    yktPrepare: function (d) {
+    yktPrepare: async function (d) {
       currentDoc = d || doc();
-      return new Promise(function (resolve) {
-        var url = null;
-        try {
-          url = findFontUrl();
-        } catch (e) {}
-        if (!url) return resolve(false);
-        loadFont(url, function (err, map) {
-          if (err) out().warn(LOG, '雨课堂字体准备失败：', err);
-          resolve(!err && !!map);
-        });
-      });
+      try {
+        var url = findFontUrl(currentDoc);
+        return url ? await loadFont(url) : false;
+      } catch (e) {
+        out().warn(LOG, '雨课堂字体准备失败：', e);
+        return false;
+      }
     },
     /** 雨课堂：当前已就绪的映射（没就绪返回 null） */
-    yktMap: function () {
+    yktMap: function (owner) {
       try {
-        return readyMap();
+        return readyMap(owner);
       } catch (e) {
         return null;
       }
@@ -1178,10 +1139,10 @@ function readyMap() {
       try {
         if (platform === 'cx') {
           currentDoc = el.ownerDocument;
-          var map = buildCxCharMap(el.ownerDocument);
+          var map = cxCloneMap(el.ownerDocument);
           if (map) applyCxMap(clone, map);
         } else if (platform === 'ykt') {
-          var m = readyMap();
+          var m = readyMap(el.ownerDocument);
           if (m) applyYktMap(clone, m);
         }
       } catch (e) {
@@ -1201,9 +1162,9 @@ function readyMap() {
     },
 
     /** 诊断用 */
-    yktStats: function () {
+    yktStats: function (owner) {
       try {
-        var m = readyMap();
+        var m = readyMap(owner);
         return m ? m.stats : null;
       } catch (e) {
         return null;
@@ -1265,7 +1226,7 @@ function readyMap() {
     },
   };
 
-  root.FontDecrypt = API;
+  try { root.FontDecrypt = API; } catch (e) {}
   try {
     if (typeof unsafeWindow !== 'undefined') unsafeWindow.FontDecrypt = API;
   } catch (e) {}
@@ -1275,4 +1236,5 @@ function readyMap() {
   try {
     if (root.__PP_FONT_DECRYPT_NO_CLIPBOARD__ !== true) autoInstallClipboard();
   } catch (e) {}
+  return API;
 })(typeof unsafeWindow !== 'undefined' ? unsafeWindow : window);

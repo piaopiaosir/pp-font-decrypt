@@ -10,7 +10,7 @@
 
 ```js
 // ==UserScript==
-// @resource     fontDecryptLib  https://cdn.jsdmirror.com/gh/piaopiaosir/pp-font-decrypt@v1.2.0/font-decrypt.js
+// @resource     fontDecryptLib  https://cdn.jsdmirror.com/gh/piaopiaosir/pp-font-decrypt@v1.2.1/font-decrypt.js
 // @grant        GM_getResourceText
 // ==/UserScript==
 
@@ -27,7 +27,7 @@
 也可以用 `@require`（脚本管理器会在脚本前自动执行，但它拉失败时**没有任何信号**，`window.FontDecrypt` 会一直是 `undefined`，务必自己检测）：
 
 ```js
-// @require      https://cdn.jsdmirror.com/gh/piaopiaosir/pp-font-decrypt@v1.2.0/font-decrypt.js
+// @require      https://cdn.jsdmirror.com/gh/piaopiaosir/pp-font-decrypt@v1.2.1/font-decrypt.js
 ```
 
 引入后全局可用 `window.FontDecrypt`：
@@ -116,6 +116,12 @@ const plain = FD.decodeText(cipherText, document);
 | 字形指纹 | `md5(Typr.glyphToPath)` 取后 8 位 | `FNV-1a(glyf 原始点坐标)` 取 8 位 |
 | 查表方式 | 单级精确匹配 | **两级**：精确坐标 → 几何兜底 |
 | 表规模 | 20906 条 | 20975 条 + 881 条兜底 |
+
+## v1.2.1 变更
+
+- 按文档选择字体，避免多个框架之间串用字体映射。
+- 复制时保留编辑器中的选区，文档已失效时保留原文。
+- 同一字体的并发加载可共享请求，单次等待超时不影响其他调用。
 
 ## v1.2.0 变更（剪贴板解密）
 
